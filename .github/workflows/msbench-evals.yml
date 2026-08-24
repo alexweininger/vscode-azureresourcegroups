@@ -3,12 +3,22 @@ name: MSBench Evals
 # Runs the project-plan eval on MSBench against a real VSIX build of this
 # extension, rather than against agent instructions in isolation.
 #
-# Manual-only for now. Unlike the Vally workflow, this cannot use the built-in
-# GITHUB_TOKEN: MSBench runs on CES, which authenticates callers by Entra client
-# id. Enabling scheduled runs needs the one-time setup in
-# evals/msbench/README.md ("Running in CI"), including having the MSBench team
-# allowlist the identity. Until then a scheduled trigger would only ever be red.
+# Split into two jobs on purpose:
+#
+#   build - packages the VSIX and runs the same guards run.sh uses locally.
+#           Needs no credentials, so it can run on any PR and catches the most
+#           common failure (a VSIX missing dist/extension.bundle.js) without
+#           spending an MSBench run.
+#   eval  - submits to MSBench. Needs Azure auth, so it is manual-only; see
+#           evals/msbench/README.md ("Running in CI") for the one-time setup.
+#
+# Unlike vally-evals.yml this cannot ride on GITHUB_TOKEN: MSBench runs on CES,
+# which authenticates callers by Entra client id.
 on:
+  pull_request:
+    paths:
+      - 'evals/msbench/**'
+      - '.github/workflows/msbench-evals.yml'
   workflow_dispatch:
     inputs:
       benchmark:
@@ -21,7 +31,33 @@ env:
   PYTHON_VERSION: '3.12'
 
 jobs:
-  project-plan-eval:
+  # Everything that can be verified without credentials.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build and verify the VSIX
+        run: ./evals/msbench/run.sh --build-only
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msbench-vsix
+          path: evals/msbench/assets/extensions/*.vsix
+          retention-days: 7
+
+  eval:
+    # Manual only: the Azure identity has to be allowlisted by the MSBench team
+    # before this can pass, so running it on PRs would only ever be red.
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
     runs-on: ubuntu-latest
     # A cold run is ~15 min; the timeout is generous so a slow queue does not
     # look like a product failure.
@@ -40,8 +76,14 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: msbench-vsix
+          path: evals/msbench/assets/extensions
+
       # run.sh mints the MSBench feed token with `az account get-access-token`,
-      # so it only needs an already-authenticated az.
+      # so it only needs an already-authenticated az. A self-hosted runner that
+      # is already signed in can skip this step entirely.
       - name: Azure login
         uses: azure/login@v2
         with:
@@ -50,7 +92,7 @@ jobs:
           subscription-id: ${{ secrets.MSBENCH_AZURE_SUBSCRIPTION_ID }}
 
       - name: Run project-plan eval
-        run: ./evals/msbench/run.sh --output "$RUNNER_TEMP/report.json" --data_dir "$RUNNER_TEMP/msbench-data"
+        run: ./evals/msbench/run.sh --skip-build --output "$RUNNER_TEMP/report.json" --data_dir "$RUNNER_TEMP/msbench-data"
         env:
           BENCHMARK: ${{ inputs.benchmark }}
 
