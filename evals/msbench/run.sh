@@ -12,6 +12,15 @@
 #
 set -euo pipefail
 
+SKIP_BUILD=0
+PASSTHRU=()
+for arg in "$@"; do
+    case "$arg" in
+        --skip-build) SKIP_BUILD=1 ;;
+        *) PASSTHRU+=("$arg") ;;
+    esac
+done
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${HERE}/../.." && pwd)"
 ASSETS="${HERE}/assets"
@@ -82,7 +91,7 @@ fi
 
 # --- build + stage the extension ---------------------------------------------
 
-if [ "${1:-}" != "--skip-build" ]; then
+if [ "$SKIP_BUILD" -eq 0 ]; then
     log "Building VSIX"
     ( cd "$REPO_ROOT" && [ -d node_modules ] || npm install )
     # `npm run package` is only `vsce package`; there is no vscode:prepublish
@@ -127,4 +136,4 @@ exec "${VENV}/bin/msbench-cli" run \
     --model . \
     --benchmark "$BENCHMARK" \
     --agent-assets "$ASSETS" \
-    "${@:2}"
+    ${PASSTHRU[@]+"${PASSTHRU[@]}"}
